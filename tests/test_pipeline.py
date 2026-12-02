@@ -148,6 +148,30 @@ class TestPipeline:
         # preserves existing video
         assert result.video_path == "/old/video.mp4"
 
+    def test_rebuild_composite_uses_only_included_group_images(self, mock_deps, tmp_path):
+        """リビルドは、除外されていないグループ画像だけを合成する。"""
+        config, dl, det, comp, concat, ext, db = mock_deps
+        db.clips.get_detected_clips.return_value = [
+            {"id": 1, "detection_image": str(tmp_path / "02_07_detect.png"), "excluded": 0},
+            {"id": 2, "detection_image": str(tmp_path / "02_08_detect.png"), "excluded": 0},
+        ]
+        db.detections.get_detections_by_clip.side_effect = lambda cid: {
+            1: [
+                {"excluded": 0, "crop_image": str(tmp_path / "02_07_group3.png")},
+                {"excluded": 1, "crop_image": str(tmp_path / "02_07_group4.png")},
+            ],
+            2: [{"excluded": 1, "crop_image": str(tmp_path / "02_08_group0.png")}],
+        }[cid]
+        db.nights.get_output.return_value = None
+        comp.composite.return_value = tmp_path / "comp.jpg"
+
+        pipeline = Pipeline(config, downloader=dl, detector=det,
+                          compositor=comp, concatenator=concat, extractor=ext, db=db)
+        result = pipeline.rebuild_composite("20250101")
+
+        assert comp.composite.call_args.args[0] == [tmp_path / "02_07_group3.png"]
+        assert result.detections_found == 1
+
     def test_rebuild_concatenation(self, mock_deps, tmp_path):
         config, dl, det, comp, concat, ext, db = mock_deps
         db.clips.get_included_detected_clips.return_value = [
@@ -332,6 +356,7 @@ class TestPipeline:
             detected=True, line_count=3,
             image_path=new_img, lines=[(0, 0, 10, 10)],
             detection_groups=[0], fps=15.0,
+            crop_paths=[tmp_path / "out" / "new_group0.png"],
         )
         ext.compute_time_ranges.return_value = []
 

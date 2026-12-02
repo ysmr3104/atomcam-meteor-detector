@@ -150,7 +150,7 @@ class Pipeline:
                                 existing["status"] == ClipStatus.DETECTED
                                 and existing.get("detection_image")
                             ):
-                                detected_images.append(Path(existing["detection_image"]))
+                                detected_images.extend(self._group_images_for_clip(existing))
                                 detections_found += 1
                             continue
 
@@ -170,9 +170,10 @@ class Pipeline:
 
                     if result.detected:
                         detections_found += 1
-                        if result.image_path:
-                            detected_images.append(result.image_path)
-                            new_detected_images.append(result.image_path)
+                        # 合成には検出した 1 秒分のグループ画像だけを使う
+                        # （クリップ全体 60 秒の画像は星の軌跡や無関係な筋が入る）
+                        detected_images.extend(result.crop_paths)
+                        new_detected_images.extend(result.crop_paths)
 
                         # Extract short clips around detected groups
                         detected_video_json = self._extract_short_clips(
@@ -365,8 +366,7 @@ class Pipeline:
 
             if result.detected:
                 detections_found += 1
-                if result.image_path:
-                    detected_images.append(result.image_path)
+                detected_images.extend(result.crop_paths)
 
                 detected_video_json = self._extract_short_clips(
                     mp4_file, result, output_dir,
@@ -452,69 +452,52 @@ class Pipeline:
             video_path=result2.video_path,
         )
 
-    def rebuild_composite(self, date_str: str) -> PipelineResult:
-        """Rebuild composite image with per-line exclusion support.
+    def _group_images_for_clip(self, clip: dict) -> list[Path]:
+        """合成に使うグループ画像（除外されていないもの）を返す。
 
-        For each detected clip, excluded lines are masked out (blacked out)
-        from the detection image before compositing.  Clips where all lines
-        are excluded are skipped entirely.
+        グループ単位のレコードが無い古いデータは、クリップ単位の除外と
+        クリップ全体の検出画像で代用する。
+        """
+        if self._db is None:
+            return []
+        detections = self._db.detections.get_detections_by_clip(clip["id"])
+        if not detections:
+            if clip.get("excluded") or not clip.get("detection_image"):
+                return []
+            return [Path(clip["detection_image"])]
+        return [
+            Path(d["crop_image"])
+            for d in detections
+            if not d["excluded"] and d.get("crop_image")
+        ]
+
+    def rebuild_composite(self, date_str: str) -> PipelineResult:
+        """除外されていないグループ画像（検出した 1 秒分）だけで合成を作り直す。
+
+        全グループが除外されたクリップは合成に含めない。
         """
         if self._db is None:
             raise AtomcamError("Database required for rebuild_composite")
 
-        import cv2
-
         output_dir = self._config.paths.resolve_output_dir() / date_str
         clips = self._db.clips.get_detected_clips(date_str)
 
-        masked_images: list[Path] = []
+        images: list[Path] = []
         included_clip_count = 0
 
         for clip in clips:
-            if not clip.get("detection_image"):
+            group_images = self._group_images_for_clip(clip)
+            if not group_images:
                 continue
-
-            detection_image_path = Path(clip["detection_image"])
-            detections = self._db.detections.get_detections_by_clip(clip["id"])
-
-            if not detections:
-                # No per-line data: fall back to clip-level exclusion
-                if not clip.get("excluded"):
-                    masked_images.append(detection_image_path)
-                    included_clip_count += 1
-                continue
-
-            included = [d for d in detections if not d["excluded"]]
-            if not included:
-                # All lines excluded — skip this clip
-                continue
-
-            excluded = [d for d in detections if d["excluded"]]
+            images.extend(group_images)
             included_clip_count += 1
-
-            if not excluded:
-                # No lines excluded — use original image
-                masked_images.append(detection_image_path)
-            else:
-                # Mask out excluded line regions
-                image = cv2.imread(str(detection_image_path))
-                if image is None:
-                    logger.warning("Failed to load image: %s", detection_image_path)
-                    continue
-                excluded_lines = [
-                    (d["x1"], d["y1"], d["x2"], d["y2"]) for d in excluded
-                ]
-                masked = self._compositor.mask_lines(image, excluded_lines)
-                masked_path = detection_image_path.with_suffix(".masked.png")
-                cv2.imwrite(str(masked_path), masked)
-                masked_images.append(masked_path)
 
         composite_path: str | None = None
 
-        if masked_images:
+        if images:
             try:
                 comp_out = output_dir / f"{date_str}_composite.jpg"
-                self._compositor.composite(masked_images, comp_out)
+                self._compositor.composite(images, comp_out)
                 composite_path = str(comp_out)
             except AtomcamError as exc:
                 logger.error("Rebuild compositing failed: %s", exc)

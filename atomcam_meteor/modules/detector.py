@@ -27,6 +27,15 @@ class DetectionResult:
     crop_paths: list[Path] = dataclasses.field(default_factory=list)
 
 
+def output_stem(clip_path: Path) -> str:
+    """出力ファイル名の接頭辞を返す。
+
+    クリップのファイル名は分だけ（例: 43.mp4）なので、時間帯のディレクトリ名を
+    付けて「02_43」の形にする。付けないと別の時間帯の同じ分と衝突して上書きされる。
+    """
+    return f"{clip_path.parent.name}_{clip_path.stem}"
+
+
 class MeteorDetector:
     def __init__(self, config: DetectionConfig) -> None:
         self._config = config
@@ -241,12 +250,13 @@ class MeteorDetector:
         )
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        image_path = output_dir / f"{clip_path.stem}_detect.png"
+        stem = output_stem(clip_path)
+        image_path = output_dir / f"{stem}_detect.png"
         cv2.imwrite(str(image_path), color_composite)
 
         # 検出グループごとにフルフレーム合成画像を保存
         crop_paths = self._save_group_composites(
-            group_color_comps, detection_groups, output_dir, clip_path.stem,
+            group_color_comps, detection_groups, output_dir, stem,
         )
 
         return DetectionResult(

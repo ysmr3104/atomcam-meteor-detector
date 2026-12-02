@@ -81,7 +81,7 @@ class ClipExtractor:
             return []
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        stem = source_path.stem
+        stem = f"{source_path.parent.name}_{source_path.stem}"
         outputs: list[Path] = []
 
         for i, tr in enumerate(time_ranges):

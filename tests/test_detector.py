@@ -320,3 +320,10 @@ class TestMeteorDetector:
         det = MeteorDetector(cfg)
         result = det.detect(video_path, tmp_path / "output")
         assert result.detected is True
+
+
+def test_output_stem_includes_hour_to_avoid_collision():
+    from atomcam_meteor.modules.detector import output_stem
+
+    assert output_stem(Path("/dl/20261202/02/43.mp4")) == "02_43"
+    assert output_stem(Path("/dl/20261201/23/43.mp4")) == "23_43"

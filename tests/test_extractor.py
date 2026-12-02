@@ -67,20 +67,22 @@ class TestExtract:
     @patch("atomcam_meteor.modules.extractor.subprocess.run")
     def test_single_range(self, mock_run, extractor, tmp_path):
         mock_run.return_value = MagicMock(returncode=0)
-        source = tmp_path / "clip.mp4"
+        source = tmp_path / "02" / "clip.mp4"
+        source.parent.mkdir()
         source.write_bytes(b"video")
 
         result = extractor.extract(
             source, [TimeRange(0.0, 1.5)], tmp_path / "out",
         )
         assert len(result) == 1
-        assert result[0].name == "clip_meteor.mp4"
+        assert result[0].name == "02_clip_meteor.mp4"
         mock_run.assert_called_once()
 
     @patch("atomcam_meteor.modules.extractor.subprocess.run")
     def test_multiple_ranges(self, mock_run, extractor, tmp_path):
         mock_run.return_value = MagicMock(returncode=0)
-        source = tmp_path / "clip.mp4"
+        source = tmp_path / "02" / "clip.mp4"
+        source.parent.mkdir()
         source.write_bytes(b"video")
 
         result = extractor.extract(
@@ -89,8 +91,8 @@ class TestExtract:
             tmp_path / "out",
         )
         assert len(result) == 2
-        assert result[0].name == "clip_meteor_0.mp4"
-        assert result[1].name == "clip_meteor_1.mp4"
+        assert result[0].name == "02_clip_meteor_0.mp4"
+        assert result[1].name == "02_clip_meteor_1.mp4"
 
     @patch("atomcam_meteor.modules.extractor.subprocess.run")
     def test_ffmpeg_failure_raises(self, mock_run, extractor, tmp_path):
