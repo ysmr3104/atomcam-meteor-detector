@@ -221,10 +221,8 @@ class Pipeline:
 
         if new_detected_images:
             try:
-                existing_comp = comp_out if comp_out.exists() else None
-                self._compositor.composite(
-                    new_detected_images, comp_out, existing_composite=existing_comp,
-                )
+                # 流星だけを貼る合成は、その夜の全グループ画像から毎回作り直す
+                self._build_composites(detected_images, comp_out)
                 composite_path = str(comp_out)
             except AtomcamError as exc:
                 logger.error("Compositing failed: %s", exc)
@@ -402,7 +400,7 @@ class Pipeline:
         if detected_images:
             try:
                 comp_out = output_dir / f"{date_str}_composite.jpg"
-                self._compositor.composite(detected_images, comp_out)
+                self._build_composites(detected_images, comp_out)
                 composite_path = str(comp_out)
             except AtomcamError as exc:
                 logger.error("Compositing failed: %s", exc)
@@ -452,6 +450,19 @@ class Pipeline:
             video_path=result2.video_path,
         )
 
+    def _build_composites(self, images: list[Path], comp_out: Path) -> None:
+        """合成画像を 2 種類作る。
+
+        - ``<date>_composite.jpg``: 星の点を消し、流星の筋だけを貼ったもの（ダッシュボードに表示）
+        - ``<date>_composite_full.jpg``: 従来の比較明合成（落ちた流星がないか見比べる用）
+        """
+        self._compositor.composite_meteors(images, comp_out)
+        full_out = comp_out.with_name(f"{comp_out.stem}_full{comp_out.suffix}")
+        try:
+            self._compositor.composite(images, full_out)
+        except AtomcamError as exc:
+            logger.warning("Full lighten composite failed: %s", exc)
+
     def _group_images_for_clip(self, clip: dict) -> list[Path]:
         """合成に使うグループ画像（除外されていないもの）を返す。
 
@@ -497,7 +508,7 @@ class Pipeline:
         if images:
             try:
                 comp_out = output_dir / f"{date_str}_composite.jpg"
-                self._compositor.composite(images, comp_out)
+                self._build_composites(images, comp_out)
                 composite_path = str(comp_out)
             except AtomcamError as exc:
                 logger.error("Rebuild compositing failed: %s", exc)
