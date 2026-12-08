@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -532,19 +533,67 @@ class Pipeline:
             video_path=existing_video,
         )
 
+    def _video_paths_for_clip(self, clip: dict) -> list[Path]:
+        """結合動画に使う切り出し動画（除外されていないもの）を返す。
+
+        合成と同じく、グループ単位のレコードがあればその除外フラグで決め、
+        無い古いデータはクリップ単位の除外で決める。
+        切り出し動画は近いグループを 1 本にまとめているので、除外していない
+        グループを 1 つでも含む動画は残す。
+        """
+        if self._db is None:
+            return []
+        paths = [Path(p) for p in self._db.clips.get_detected_video_paths(clip)]
+        detections = self._db.detections.get_detections_by_clip(clip["id"])
+        if not detections:
+            return [] if clip.get("excluded") else paths
+        included = [d for d in detections if not d["excluded"]]
+        if not included:
+            return []
+        if len(included) == len(detections):
+            return paths
+
+        def group_index(detection: dict) -> int | None:
+            match = re.search(r"_group(\d+)\.png$", detection.get("crop_image") or "")
+            return int(match.group(1)) if match else None
+
+        all_groups = [group_index(d) for d in detections]
+        kept_groups = [group_index(d) for d in included]
+        if None in all_groups:
+            return paths
+        # fps は時間範囲の計算に使われない
+        ranges = self._extractor.compute_time_ranges(
+            [g for g in all_groups if g is not None], fps=0,
+        )
+        if len(ranges) != len(paths):
+            # 切り出し失敗や設定変更で対応が取れないときは、残す検出を落とさない
+            return paths
+        exposure = self._config.detection.exposure_duration_sec
+        return [
+            path
+            for path, time_range in zip(paths, ranges, strict=True)
+            if any(
+                time_range.start_sec <= g * exposure < time_range.end_sec
+                for g in kept_groups
+                if g is not None
+            )
+        ]
+
     def rebuild_concatenation(self, date_str: str) -> PipelineResult:
         """Rebuild concatenated video from non-excluded detected clips."""
         if self._db is None:
             raise AtomcamError("Database required for rebuild_concatenation")
 
         output_dir = self._config.paths.resolve_output_dir() / date_str
-        clips = self._db.clips.get_included_detected_clips(date_str)
+        clips = self._db.clips.get_detected_clips(date_str)
 
-        # Collect all short clip paths from detected_video JSON
         all_clip_paths: list[Path] = []
+        included_clip_count = 0
         for c in clips:
-            paths = self._db.clips.get_detected_video_paths(c)
-            all_clip_paths.extend(Path(p) for p in paths)
+            paths = self._video_paths_for_clip(c)
+            if paths:
+                all_clip_paths.extend(paths)
+                included_clip_count += 1
 
         video_path: str | None = None
 
@@ -559,7 +608,10 @@ class Pipeline:
         # Preserve existing composite_image
         existing = self._db.nights.get_output(date_str)
         existing_composite = existing.get("composite_image") if existing else None
-        existing_count = existing.get("detection_count", len(clips)) if existing else len(clips)
+        existing_count = (
+            existing.get("detection_count", included_clip_count)
+            if existing else included_clip_count
+        )
 
         self._db.nights.upsert_output(
             date_str,
@@ -571,7 +623,7 @@ class Pipeline:
         return PipelineResult(
             date_str=date_str,
             clips_processed=0,
-            detections_found=len(clips),
+            detections_found=included_clip_count,
             composite_path=existing_composite,
             video_path=video_path,
         )
