@@ -119,6 +119,14 @@ class TestAPI:
         assert resp.status_code == 200
         assert resp.json()["excluded"] is True
 
+    def test_patch_clip_excludes_its_detections(self, client, seeded_db_with_detections):
+        clip_id = client.get("/api/nights/20250101/clips").json()[0]["id"]
+        client.patch(f"/api/clips/{clip_id}", json={"excluded": True})
+        db = StateDB.from_path(client.app.state.config.paths.resolve_db_path())
+        flags = [d["excluded"] for d in db.detections.get_detections_by_clip(clip_id)]
+        db.close()
+        assert flags == [1, 1]
+
     def test_patch_missing_field(self, client, seeded_db):
         clips = client.get("/api/nights/20250101/clips").json()
         clip_id = clips[0]["id"]

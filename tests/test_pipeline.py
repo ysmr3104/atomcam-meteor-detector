@@ -1,5 +1,6 @@
 """Tests for the pipeline orchestrator."""
 
+import json
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -174,9 +175,10 @@ class TestPipeline:
 
     def test_rebuild_concatenation(self, mock_deps, tmp_path):
         config, dl, det, comp, concat, ext, db = mock_deps
-        db.clips.get_included_detected_clips.return_value = [
-            {"detected_video": f'["{tmp_path / "v1.mp4"}"]'},
+        db.clips.get_detected_clips.return_value = [
+            {"id": 1, "detected_video": f'["{tmp_path / "v1.mp4"}"]', "excluded": 0},
         ]
+        db.detections.get_detections_by_clip.return_value = []
         db.clips.get_detected_video_paths.return_value = [str(tmp_path / "v1.mp4")]
         db.nights.get_output.return_value = {
             "composite_image": "/old/comp.jpg",
@@ -199,9 +201,6 @@ class TestPipeline:
              "detected_video": '["v1.mp4"]', "excluded": 0},
         ]
         db.detections.get_detections_by_clip.return_value = []
-        db.clips.get_included_detected_clips.return_value = [
-            {"detected_video": '["v1.mp4"]'},
-        ]
         db.clips.get_detected_video_paths.return_value = ["v1.mp4"]
         db.nights.get_output.return_value = {
             "composite_image": None,
@@ -675,3 +674,62 @@ class TestClipInRange:
 
         # 00.mp4 は範囲外なのでスキップ、30.mp4 のみ処理される
         assert result.clips_processed == 1
+
+
+class TestRebuildConcatenationExclusion:
+    """画面で除外した検出が結合動画に入らないことの確認。"""
+
+    URL = "http://cam/20250101/22/00.mp4"
+
+    def _run(self, mock_deps, memory_db, videos, groups, excluded, clip_excluded=False):
+        config, dl, det, comp, concat, _, _ = mock_deps
+        memory_db.clips.upsert_clip(self.URL, "20250101", 22, 0)
+        memory_db.clips.update_clip_status(
+            self.URL, ClipStatus.DETECTED, detected_video=json.dumps(videos),
+        )
+        clip_id = memory_db.clips.get_clip(self.URL)["id"]
+        if groups:
+            memory_db.detections.bulk_insert(
+                clip_id, [(0, 0, 0, 0)] * len(groups), [f"/o/22_00_group{g}.png" for g in groups],
+            )
+            for row, g in zip(memory_db.detections.get_detections_by_clip(clip_id), groups):
+                memory_db.detections.toggle_excluded(row["id"], g in excluded)
+        memory_db.clips.toggle_excluded(clip_id, clip_excluded)
+        pipeline = Pipeline(config, downloader=dl, detector=det,
+                            compositor=comp, concatenator=concat, db=memory_db)
+        result = pipeline.rebuild_concatenation("20250101")
+        used = [str(p) for p in concat.concatenate.call_args.args[0]] if concat.concatenate.called else []
+        return result, used
+
+    def test_all_detections_excluded(self, mock_deps, memory_db):
+        result, used = self._run(mock_deps, memory_db, ["a.mp4"], [3], {3})
+        assert used == []
+        assert result.video_path is None
+        assert result.detections_found == 0
+
+    def test_excluded_segment_is_dropped(self, mock_deps, memory_db):
+        # グループ 3 と 40 は離れているので、切り出し動画は 2 本になる
+        result, used = self._run(
+            mock_deps, memory_db, ["a_0.mp4", "a_1.mp4"], [3, 40], {3},
+        )
+        assert used == ["a_1.mp4"]
+        assert result.detections_found == 1
+
+    def test_merged_segment_is_kept(self, mock_deps, memory_db):
+        # 隣り合うグループは 1 本にまとまるので、片方が残れば含める
+        _, used = self._run(mock_deps, memory_db, ["a.mp4"], [3, 4], {3})
+        assert used == ["a.mp4"]
+
+    def test_segment_count_mismatch_keeps_all(self, mock_deps, memory_db):
+        # 対応が取れないときは、残す検出を落とさないよう全部含める
+        _, used = self._run(mock_deps, memory_db, ["whole.mp4"], [3, 40], {3})
+        assert used == ["whole.mp4"]
+
+    def test_detections_override_clip_flag(self, mock_deps, memory_db):
+        # 画面で戻した検出は、クリップ単位のフラグが残っていても含める（合成と同じ扱い）
+        _, used = self._run(mock_deps, memory_db, ["a.mp4"], [3], set(), clip_excluded=True)
+        assert used == ["a.mp4"]
+
+    def test_clip_flag_used_without_detections(self, mock_deps, memory_db):
+        _, used = self._run(mock_deps, memory_db, ["a.mp4"], [], set(), clip_excluded=True)
+        assert used == []

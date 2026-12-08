@@ -284,6 +284,8 @@ def api_toggle_clip(
     if clip is None:
         raise HTTPException(status_code=404, detail="Clip not found")
     db.clips.toggle_excluded(clip_id, excluded)
+    # 合成と動画は検出単位のフラグを見るので、そちらにも反映する
+    db.detections.set_all_excluded(clip_id, excluded)
     return {"id": clip_id, "excluded": excluded}
 
 
