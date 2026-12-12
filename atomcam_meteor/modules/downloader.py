@@ -29,10 +29,9 @@ class Downloader:
     def list_clips(self, date_str: str, hour: int) -> list[str]:
         """Fetch directory listing and return full URLs to .mp4 clips.
 
-        A 404 means the camera has no recording for that hour and yields an
-        empty list. Any other failure raises ``DownloadError`` once the retries
-        are exhausted, so that an unreachable camera is not mistaken for an
-        hour without recordings.
+        404 はその時間の録画が無いだけなので、空の一覧を返す。それ以外の失敗は
+        再試行を使い切ったら ``DownloadError`` を送出し、カメラに接続できないことを
+        「録画が無い時間」と取り違えないようにする。
         """
         base_url = f"http://{self.config.host}/{self.config.base_path}"
         hour_url = f"{base_url}/{date_str}/{hour:02d}/"
@@ -60,8 +59,8 @@ class Downloader:
                     time.sleep(2)
 
         raise DownloadError(
-            f"Failed to list clips at {hour_url} after "
-            f"{self.config.retry_count} attempts: {last_exc}",
+            f"録画の一覧を取得できませんでした（{hour_url}、"
+            f"{self.config.retry_count} 回試行）: {last_exc}",
             url=hour_url,
         )
 

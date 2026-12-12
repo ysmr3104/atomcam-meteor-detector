@@ -281,16 +281,16 @@ class Pipeline:
     def _record_fetch_status(
         self, date_str: str, host: str, clips_fetched: int, errors: list[str],
     ) -> None:
-        """Remember whether the last run could get recordings from the camera.
+        """直近の実行でカメラから録画を取れたかどうかを記録する。
 
-        The dashboard shows the stored message until a later run succeeds.
-        Getting no clips at all counts as a failure even without an error,
-        because another device may have taken over the camera's address.
+        失敗の内容は、後の実行が成功するまでダッシュボードに表示される。
+        カメラのアドレスを別の機器が使っている場合もあるので、エラーが無くても
+        1本も取れなければ失敗として扱う。
         """
         if errors:
             message = f"カメラ {host} から録画を取得できませんでした: {errors[-1]}"
         elif clips_fetched == 0:
-            message = f"カメラ {host} に録画が1本も見つかりませんでした"
+            message = f"カメラ {host} から録画を1本も取得できませんでした"
         else:
             message = None
 
