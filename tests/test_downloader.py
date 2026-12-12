@@ -36,12 +36,28 @@ class TestListClips:
         assert clips[1].endswith("01.mp4")
 
     @respx.mock
-    def test_empty_on_error(self, downloader):
+    def test_raise_on_server_error(self, downloader):
         url = "http://testcam.local/sdcard/record/20250101/22/"
         respx.get(url).respond(500)
-        with patch("atomcam_meteor.modules.downloader.time.sleep"):
-            clips = downloader.list_clips("20250101", 22)
-        assert clips == []
+        with patch("atomcam_meteor.modules.downloader.time.sleep"), \
+                pytest.raises(DownloadError):
+            downloader.list_clips("20250101", 22)
+
+    @respx.mock
+    def test_raise_when_unreachable(self, downloader):
+        url = "http://testcam.local/sdcard/record/20250101/22/"
+        respx.get(url).mock(side_effect=httpx.ConnectError("refused"))
+        with patch("atomcam_meteor.modules.downloader.time.sleep"), \
+                pytest.raises(DownloadError, match="refused"):
+            downloader.list_clips("20250101", 22)
+
+    @respx.mock
+    def test_empty_when_hour_missing(self, downloader):
+        """404 はその時間の録画が無いだけなので、再試行せず空を返す。"""
+        url = "http://testcam.local/sdcard/record/20250101/22/"
+        route = respx.get(url).respond(404)
+        assert downloader.list_clips("20250101", 22) == []
+        assert route.call_count == 1
 
     @respx.mock
     def test_list_clips_retry_success(self, downloader):

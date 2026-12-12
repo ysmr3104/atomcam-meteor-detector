@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from atomcam_meteor.config import AppConfig
-from atomcam_meteor.exceptions import AtomcamError
+from atomcam_meteor.exceptions import AtomcamError, CameraError
 from atomcam_meteor.hooks import (
     DetectionEvent,
     ErrorEvent,
@@ -25,7 +25,7 @@ from atomcam_meteor.modules.concatenator import Concatenator
 from atomcam_meteor.modules.detector import MeteorDetector
 from atomcam_meteor.modules.downloader import Downloader
 from atomcam_meteor.modules.extractor import ClipExtractor
-from atomcam_meteor.services.db import ClipStatus, StateDB
+from atomcam_meteor.services.db import FETCH_ERROR_KEY, ClipStatus, StateDB
 from atomcam_meteor.services.schedule_resolver import (
     resolve_camera_config,
     resolve_detection_config,
@@ -118,6 +118,8 @@ class Pipeline:
         detections_found = 0
         detected_images: list[Path] = []
         new_detected_images: list[Path] = []
+        clips_fetched = 0
+        fetch_errors: list[str] = []
 
         for slot_date, hour in time_slots:
             try:
@@ -126,6 +128,7 @@ class Pipeline:
                     continue
 
                 downloaded = self._downloader.download_hour(slot_date, hour, download_dir)
+                clips_fetched += len(downloaded)
 
                 for clip_url, local_path in downloaded:
                     minute = int(local_path.stem)
@@ -206,6 +209,8 @@ class Pipeline:
 
             except AtomcamError as exc:
                 logger.error("Error processing hour %s/%02d: %s", slot_date, hour, exc)
+                if isinstance(exc, CameraError):
+                    fetch_errors.append(str(exc))
                 self._hooks.fire_error(ErrorEvent(
                     stage="download", error=str(exc),
                     context={"date": slot_date, "hour": hour},
@@ -215,6 +220,11 @@ class Pipeline:
             return PipelineResult(
                 date_str=date_str, clips_processed=0, detections_found=0,
                 composite_path=None, video_path=None, dry_run=True,
+            )
+
+        if time_slots:
+            self._record_fetch_status(
+                date_str, resolved_camera.host, clips_fetched, fetch_errors,
             )
 
         composite_path: str | None = None
@@ -267,6 +277,39 @@ class Pipeline:
             composite_path=composite_path,
             video_path=None,
         )
+
+    def _record_fetch_status(
+        self, date_str: str, host: str, clips_fetched: int, errors: list[str],
+    ) -> None:
+        """直近の実行でカメラから録画を取れたかどうかを記録する。
+
+        失敗の内容は、後の実行が成功するまでダッシュボードに表示される。
+        カメラのアドレスを別の機器が使っている場合もあるので、エラーが無くても
+        1本も取れなければ失敗として扱う。
+        """
+        if errors:
+            message = f"カメラ {host} から録画を取得できませんでした: {errors[-1]}"
+        elif clips_fetched == 0:
+            message = f"カメラ {host} から録画を1本も取得できませんでした"
+        else:
+            message = None
+
+        if message is not None:
+            logger.error("%s (date=%s)", message, date_str)
+            if not errors:
+                self._hooks.fire_error(ErrorEvent(
+                    stage="download", error=message, context={"date": date_str},
+                ))
+
+        if not self._db:
+            return
+        if message is None:
+            self._db.settings.delete_by_prefix(FETCH_ERROR_KEY)
+        else:
+            self._db.settings.set(
+                FETCH_ERROR_KEY,
+                json.dumps({"date_str": date_str, "message": message}, ensure_ascii=False),
+            )
 
     def redetect_from_local(
         self,

@@ -11,6 +11,9 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+# settings テーブルに置く、直近の実行でカメラから録画を取れなかったことの記録
+FETCH_ERROR_KEY = "status.fetch_error"
+
 
 class ClipStatus(enum.StrEnum):
     PENDING = "pending"
@@ -182,6 +185,13 @@ class ClipRepository:
             (date_str,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def count_by_date(self, date_str: str) -> int:
+        """観測夜に取り込んだクリップ数を返す。"""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS cnt FROM clips WHERE date_str = ?", (date_str,)
+        ).fetchone()
+        return row["cnt"]
 
     def get_detected_clips(self, date_str: str) -> list[dict]:
         rows = self._conn.execute(
@@ -452,6 +462,15 @@ class SettingsRepository:
             (key, value),
         )
         self._conn.commit()
+
+    def get_fetch_error(self) -> Optional[dict]:
+        """直近の取得失敗の内容と発生時刻（UTC）を返す。なければ ``None``。"""
+        row = self._conn.execute(
+            "SELECT value, updated_at FROM settings WHERE key = ?", (FETCH_ERROR_KEY,)
+        ).fetchone()
+        if not row:
+            return None
+        return {**json.loads(row["value"]), "updated_at": row["updated_at"]}
 
     def get_all(self) -> dict[str, str]:
         """Return all settings as a dictionary."""

@@ -93,6 +93,26 @@ class TestHTMLPages:
         assert "Rebuild Composite" in resp.text
 
 
+class TestFetchErrorDisplay:
+    def test_banner_and_missing_clips(self, web_app, client):
+        db = StateDB.from_path(web_app.state.config.paths.resolve_db_path())
+        db.nights.upsert_output("20250102", detection_count=0)
+        db.settings.set(
+            "status.fetch_error",
+            '{"date_str": "20250102", "message": "カメラ cam に接続できません"}',
+        )
+        db.close()
+        text = client.get("/").text
+        assert "直近の実行で録画を取得できていません" in text
+        assert "カメラ cam に接続できません" in text
+        assert 'class="no-clips"' in text
+
+    def test_no_banner_with_clips(self, client, seeded_db):
+        text = client.get("/").text
+        assert 'role="alert"' not in text
+        assert "録画 1 本" in text
+
+
 class TestAPI:
     def test_api_nights(self, client, seeded_db):
         resp = client.get("/api/nights")
