@@ -90,9 +90,13 @@ def index_page(
         else:
             night["composite_url"] = None
         night["last_updated_jst"] = _utc_to_jst(night.get("last_updated_at"))
+        night["clip_count"] = db.clips.count_by_date(night["date_str"])
+    fetch_error = db.settings.get_fetch_error()
+    if fetch_error:
+        fetch_error["updated_jst"] = _utc_to_jst(fetch_error["updated_at"])
     templates = request.app.state.templates
     return templates.TemplateResponse(
-        request, "index.html", {"nights": nights},
+        request, "index.html", {"nights": nights, "fetch_error": fetch_error},
     )
 
 

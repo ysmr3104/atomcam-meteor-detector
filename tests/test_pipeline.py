@@ -9,10 +9,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from atomcam_meteor.config import AppConfig
-from atomcam_meteor.exceptions import AtomcamError
+from atomcam_meteor.exceptions import AtomcamError, DownloadError
 from atomcam_meteor.modules.detector import DetectionResult
 from atomcam_meteor.pipeline import Pipeline, PipelineResult
-from atomcam_meteor.services.db import ClipStatus, StateDB
+from atomcam_meteor.services.db import FETCH_ERROR_KEY, ClipStatus, StateDB
 
 
 @pytest.fixture
@@ -733,3 +733,28 @@ class TestRebuildConcatenationExclusion:
     def test_clip_flag_used_without_detections(self, mock_deps, memory_db):
         _, used = self._run(mock_deps, memory_db, ["a.mp4"], [], set(), clip_excluded=True)
         assert used == []
+
+
+class TestFetchStatus:
+    def _run(self, mock_deps, memory_db, download_side_effect):
+        config, dl, det, comp, concat, ext, _ = mock_deps
+        dl.download_hour.side_effect = download_side_effect
+        det.detect.return_value = MagicMock(detected=False)
+        Pipeline(config, downloader=dl, detector=det, compositor=comp,
+                 concatenator=concat, extractor=ext, db=memory_db).execute("20250101")
+        return memory_db.settings.get_fetch_error()
+
+    def test_records_camera_error(self, mock_deps, memory_db):
+        error = self._run(mock_deps, memory_db, DownloadError("refused"))
+        assert error["date_str"] == "20250101"
+        assert "refused" in error["message"]
+
+    def test_records_no_clips(self, mock_deps, memory_db):
+        error = self._run(mock_deps, memory_db, lambda *args: [])
+        assert "1本も" in error["message"]
+
+    def test_clears_after_success(self, mock_deps, memory_db, tmp_path):
+        memory_db.settings.set(FETCH_ERROR_KEY, '{"date_str": "x", "message": "old"}')
+        clip = ("http://cam/20241231/22/00.mp4", tmp_path / "00.mp4")
+        error = self._run(mock_deps, memory_db, lambda d, h, dest: [clip] if h == 22 else [])
+        assert error is None

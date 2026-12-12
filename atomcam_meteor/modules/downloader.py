@@ -27,7 +27,13 @@ class Downloader:
         )
 
     def list_clips(self, date_str: str, hour: int) -> list[str]:
-        """Fetch directory listing and return full URLs to .mp4 clips."""
+        """Fetch directory listing and return full URLs to .mp4 clips.
+
+        A 404 means the camera has no recording for that hour and yields an
+        empty list. Any other failure raises ``DownloadError`` once the retries
+        are exhausted, so that an unreachable camera is not mistaken for an
+        hour without recordings.
+        """
         base_url = f"http://{self.config.host}/{self.config.base_path}"
         hour_url = f"{base_url}/{date_str}/{hour:02d}/"
 
@@ -39,6 +45,8 @@ class Downloader:
                     auth=self._auth,
                     timeout=self.config.timeout_sec,
                 )
+                if resp.status_code == httpx.codes.NOT_FOUND:
+                    return []
                 resp.raise_for_status()
                 filenames = re.findall(r'href="(\d{2}\.mp4)"', resp.text)
                 return [f"{hour_url}{fn}" for fn in sorted(filenames)]
@@ -51,9 +59,11 @@ class Downloader:
                 if attempt < self.config.retry_count:
                     time.sleep(2)
 
-        logger.warning("Failed to list clips at %s after %d attempts: %s",
-                        hour_url, self.config.retry_count, last_exc)
-        return []
+        raise DownloadError(
+            f"Failed to list clips at {hour_url} after "
+            f"{self.config.retry_count} attempts: {last_exc}",
+            url=hour_url,
+        )
 
     def download_clip(self, url: str, dest_dir: Path) -> Path:
         """Download a single clip with streaming and retry logic.
