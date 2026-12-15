@@ -297,3 +297,31 @@ class TestStateDB:
         db.clips.upsert_clip("http://test", "20250101", 0, 0)
         assert db.clips.get_clip("http://test") is not None
         db.close()
+
+
+class TestClipsDateIndex:
+    def test_count_by_date_uses_index(self, tmp_path):
+        """夜ごとの件数取得が全件走査にならない（索引が無いと夜の数だけ遅くなる）。"""
+        from atomcam_meteor.services.db import init_db
+
+        conn = init_db(tmp_path / "state.db")
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM clips WHERE date_str = ?",
+            ("20250101",),
+        ).fetchall()
+        detail = " ".join(row[3] for row in plan)
+        assert "idx_clips_date_str" in detail
+
+    def test_index_is_added_to_existing_db(self, tmp_path):
+        """索引の無い既存 DB を開くと、索引が追加される。"""
+        from atomcam_meteor.services.db import init_db
+
+        path = tmp_path / "state.db"
+        conn = init_db(path)
+        conn.execute("DROP INDEX idx_clips_date_str")
+        conn.commit()
+        conn.close()
+
+        conn = init_db(path)
+        names = {r[1] for r in conn.execute("PRAGMA index_list(clips)").fetchall()}
+        assert "idx_clips_date_str" in names
