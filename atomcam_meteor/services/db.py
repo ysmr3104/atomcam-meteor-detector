@@ -86,6 +86,11 @@ _MIGRATE_NIGHT_HIDDEN = (
 )
 
 
+_CREATE_CLIPS_DATE_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_clips_date_str ON clips(date_str);"
+)
+
+
 def init_db(db_path: Path) -> sqlite3.Connection:
     """Create or open the database, enable WAL mode, and create tables."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +125,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(_MIGRATE_NIGHT_HIDDEN)
         conn.commit()
         logger.info("Migrated: added 'hidden' column to night_outputs table")
+
+    # 夜ごとの検索（トップページの件数、夜の詳細）が全件走査にならないようにする。
+    # 索引が無いと、206 夜ぶんの件数取得だけでラズパイで約 11 秒かかった。
+    conn.execute(_CREATE_CLIPS_DATE_INDEX)
+    conn.commit()
 
 
 class ClipRepository:
