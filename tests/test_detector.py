@@ -327,3 +327,92 @@ def test_output_stem_includes_hour_to_avoid_collision():
 
     assert output_stem(Path("/dl/20261202/02/43.mp4")) == "02_43"
     assert output_stem(Path("/dl/20261201/23/43.mp4")) == "23_43"
+
+
+def _write_video(path, frames_fn, n_frames, h=480, w=640, fps=15):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    for i in range(n_frames):
+        writer.write(frames_fn(i, h, w))
+    writer.release()
+
+
+def _line_frame(i, h, w):
+    """奇数フレームに斜めの明るい線を描く（差分で直線が出る）。"""
+    frame = np.zeros((h, w, 3), dtype=np.uint8)
+    if i % 2 == 1:
+        cv2.line(frame, (100, 100), (500, 300), (255, 255, 255), 2)
+    return frame
+
+
+class TestSplitRuns:
+    def test_groups_within_gap_form_one_run(self):
+        from atomcam_meteor.modules.detector import split_runs
+
+        assert split_runs([3, 1, 2, 5]) == [[1, 2, 3, 5]]  # 3→5 は間隔 2 で続く
+
+    def test_far_groups_split(self):
+        from atomcam_meteor.modules.detector import split_runs
+
+        assert split_runs([0, 1, 10, 11, 12]) == [[0, 1], [10, 11, 12]]
+
+    def test_empty(self):
+        from atomcam_meteor.modules.detector import split_runs
+
+        assert split_runs([]) == []
+
+
+class TestGlobalChange:
+    @staticmethod
+    def _flicker_with_line(i, h, w):
+        """画面全体が明滅し、奇数フレームに線もある（露出変化のノイズを模す）。"""
+        frame = np.full((h, w, 3), 200 if i % 2 == 1 else 0, dtype=np.uint8)
+        if i % 2 == 1:
+            cv2.line(frame, (100, 100), (500, 300), (255, 255, 255), 2)
+        return frame
+
+    def test_global_change_group_is_skipped(self, tmp_path):
+        video = tmp_path / "flicker.mp4"
+        _write_video(video, self._flicker_with_line, 30)
+        result = MeteorDetector(DetectionConfig()).detect(video, tmp_path / "out")
+        assert result.detected is False
+        assert result.skipped_global_groups  # 理由つきで記録される
+
+    def test_disabled_with_zero(self, tmp_path):
+        video = tmp_path / "flicker.mp4"
+        _write_video(video, self._flicker_with_line, 30)
+        cfg = DetectionConfig(max_global_change=0, max_meteor_groups=0)
+        result = MeteorDetector(cfg).detect(video, tmp_path / "out")
+        assert result.skipped_global_groups == []
+
+    def test_meteor_like_line_is_not_skipped(self, tmp_path):
+        video = tmp_path / "meteor.mp4"
+        _write_video(video, _line_frame, 30)
+        result = MeteorDetector(DetectionConfig()).detect(video, tmp_path / "out")
+        assert result.detected is True
+        assert result.skipped_global_groups == []
+
+
+class TestLongTrack:
+    def test_track_longer_than_limit_is_excluded(self, tmp_path):
+        """5 秒続く線は飛行機・衛星として除かれ、検出にならない。"""
+        video = tmp_path / "plane.mp4"
+        _write_video(video, _line_frame, 75)  # 15fps × 5 秒 = 5 グループ
+        result = MeteorDetector(DetectionConfig()).detect(video, tmp_path / "out")
+        assert result.detected is False
+        assert len(result.track_excluded_groups) >= 3
+
+    def test_track_within_limit_is_kept(self, tmp_path):
+        """2 秒続く線（1 秒の境目をまたぐ流星相当）は残す。"""
+        video = tmp_path / "meteor.mp4"
+        _write_video(video, _line_frame, 30)  # 2 グループ
+        result = MeteorDetector(DetectionConfig()).detect(video, tmp_path / "out")
+        assert result.detected is True
+        assert result.track_excluded_groups == []
+
+    def test_limit_can_be_disabled(self, tmp_path):
+        video = tmp_path / "plane.mp4"
+        _write_video(video, _line_frame, 75)
+        result = MeteorDetector(DetectionConfig(max_meteor_groups=0)).detect(
+            video, tmp_path / "out"
+        )
+        assert result.detected is True

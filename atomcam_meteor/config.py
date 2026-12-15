@@ -41,6 +41,25 @@ class DetectionConfig(BaseModel):
     mask_path: Optional[str] = None
     exclude_bottom_pct: float = 0
     min_line_brightness: float = 20.0
+    # 差分画像（下 25% を除く）で画素値 10 以上の割合がこれを超えるグループは、
+    # 画面全体の露出変化とみなして直線検出をしない（0 で無効）
+    max_global_change: float = 0.05
+    # この数を超えて連続する検出グループは、飛行機・衛星として除く（0 で無効）
+    max_meteor_groups: int = 2
+
+    @field_validator("max_global_change")
+    @classmethod
+    def _validate_max_global_change(cls, v: float) -> float:
+        if not 0 <= v <= 1:
+            raise ValueError(f"max_global_change は 0〜1 の範囲で指定してください: {v}")
+        return v
+
+    @field_validator("max_meteor_groups")
+    @classmethod
+    def _validate_max_meteor_groups(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"max_meteor_groups は 0 以上で指定してください: {v}")
+        return v
 
     @field_validator("exclude_bottom_pct")
     @classmethod

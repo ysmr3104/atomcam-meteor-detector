@@ -14,3 +14,4 @@ htmlcov/
 .coverage
 CLAUDE.md
 .DS_Store
+eval/data/
