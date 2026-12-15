@@ -17,6 +17,8 @@ detection:
   mask_path: null
   exclude_bottom_pct: 0           # フレーム下部を除外する割合（0〜50%）
   min_line_brightness: 20.0       # 差分画像上の最低輝度（0で無効）
+  max_global_change: 0.05         # 画面全体の露出変化とみなす差分の割合。超えたグループは検出しない（0で無効）
+  max_meteor_groups: 2            # 流星が写りうる最大の連続グループ数。超える軌跡は飛行機・衛星として除く（0で無効）
 
 schedule:
   start_time: "22:00"             # デフォルトの開始時刻（固定モード用）

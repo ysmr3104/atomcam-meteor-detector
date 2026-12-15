@@ -25,6 +25,13 @@ class DetectionResult:
     detection_groups: list[int] = dataclasses.field(default_factory=list)
     fps: float = 0.0
     crop_paths: list[Path] = dataclasses.field(default_factory=list)
+    # 除外したグループ（理由つきで記録する。人が最後に確認できるように）
+    skipped_global_groups: list[int] = dataclasses.field(default_factory=list)
+    track_excluded_groups: list[int] = dataclasses.field(default_factory=list)
+    # グループ番号ごとの検出直線（評価・軌跡照合用）
+    group_lines: dict[int, list[tuple[int, int, int, int]]] = dataclasses.field(
+        default_factory=dict
+    )
 
 
 def output_stem(clip_path: Path) -> str:
@@ -34,6 +41,17 @@ def output_stem(clip_path: Path) -> str:
     付けて「02_43」の形にする。付けないと別の時間帯の同じ分と衝突して上書きされる。
     """
     return f"{clip_path.parent.name}_{clip_path.stem}"
+
+
+def split_runs(groups: list[int], max_gap: int = 2) -> list[list[int]]:
+    """検出グループを、間隔が max_gap 以内で続く塊に分ける。"""
+    runs: list[list[int]] = []
+    for g in sorted(groups):
+        if runs and g - runs[-1][-1] <= max_gap:
+            runs[-1].append(g)
+        else:
+            runs.append([g])
+    return runs
 
 
 class MeteorDetector:
@@ -90,6 +108,18 @@ class MeteorDetector:
                 f"Detection failed for {clip_path}: {exc}",
                 clip_path=str(clip_path),
             ) from exc
+
+    def _is_global_change(self, diff_image: np.ndarray) -> bool:
+        """画面全体の露出変化かどうかを返す。
+
+        差分の合成画像（下 25% を除く）で、画素値 10 以上の割合を見る。
+        実測（2026-12-15、7 夜）で流星は最大 0.03、全体変化のノイズは大半が 0.14 以上。
+        """
+        limit = self._config.max_global_change
+        if limit <= 0:
+            return False
+        top = diff_image[: diff_image.shape[0] * 3 // 4]
+        return float(np.mean(top >= 10)) > limit
 
     def _find_lines(
         self,
@@ -175,6 +205,7 @@ class MeteorDetector:
         group_color_comps: dict[int, np.ndarray] = {}
         group_lines: dict[int, list[tuple[int, int, int, int]]] = {}
         has_frames = False
+        skipped_global: list[int] = []
         group_index = 0
 
         while True:
@@ -210,7 +241,11 @@ class MeteorDetector:
 
             # グループ単位で直線検出し、検出グループのカラー合成を保持
             if diff_composite is not None:
-                found = self._find_lines(diff_composite, diff_image=diff_composite)
+                if self._is_global_change(diff_composite):
+                    skipped_global.append(group_index)
+                    found = []
+                else:
+                    found = self._find_lines(diff_composite, diff_image=diff_composite)
                 if found and group_color_comp is not None:
                     detection_groups.append(group_index)
                     group_color_comps[group_index] = group_color_comp
@@ -232,12 +267,33 @@ class MeteorDetector:
                 fps=fps,
             )
 
+        # 長く連続する軌跡は飛行機・衛星として除く
+        track_excluded: list[int] = []
+        max_groups = self._config.max_meteor_groups
+        if max_groups > 0:
+            for run in split_runs(detection_groups):
+                if len(run) > max_groups:
+                    track_excluded.extend(run)
+            if track_excluded:
+                logger.info(
+                    "Excluded %d group(s) as long track in %s: %s",
+                    len(track_excluded), clip_path.name, track_excluded,
+                )
+                excluded = set(track_excluded)
+                detection_groups = [g for g in detection_groups if g not in excluded]
+        if skipped_global:
+            logger.debug(
+                "Skipped %d global-change group(s) in %s", len(skipped_global), clip_path.name
+            )
+
         # グループ単位判定: いずれかのグループで直線が検出されなければ未検出
         if not detection_groups:
             logger.debug("No groups with lines in %s", clip_path.name)
             return DetectionResult(
                 detected=False, line_count=0, image_path=None, lines=[],
                 detection_groups=[], fps=fps,
+                skipped_global_groups=skipped_global,
+                track_excluded_groups=track_excluded,
             )
 
         # 全グループの検出ラインを集約
@@ -267,6 +323,9 @@ class MeteorDetector:
             detection_groups=detection_groups,
             fps=fps,
             crop_paths=crop_paths,
+            group_lines={g: group_lines[g] for g in detection_groups},
+            skipped_global_groups=skipped_global,
+            track_excluded_groups=track_excluded,
         )
 
     @staticmethod
